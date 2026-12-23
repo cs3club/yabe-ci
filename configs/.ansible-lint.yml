@@ -1,0 +1,23 @@
+---
+# Hardened production profile baseline for Yabe Ansible repositories.
+# Do NOT add repo-wide skip_list entries without an approved .ci-waivers.yml entry.
+profile: production
+
+exclude_paths:
+  - .git/
+  - .github/
+  - _yabe_ci/
+  - .venv/
+  - venv/
+  - molecule/
+  - tests/
+
+use_default_rules: true
+strict: true
+
+warn_list: []
+skip_list: []
+
+# Allow common Yabe playbook/role layouts while still enforcing quality rules
+mock_modules: []
+mock_roles: []

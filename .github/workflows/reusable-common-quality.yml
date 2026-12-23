@@ -1,0 +1,132 @@
+name: Reusable Common Quality Checks
+
+on:
+  workflow_call:
+    inputs:
+      yabe_ci_repo:
+        description: Repository hosting shared configs and helper scripts
+        type: string
+        default: cs3club/yabe-ci
+      yabe_ci_ref:
+        description: Commit SHA or tag of yabe-ci to check out for shared scripts/configs
+        type: string
+        required: true
+      check_pr_title:
+        description: Enforce Conventional Commits PR titles (PR events only)
+        type: boolean
+        default: true
+      require_codeowners:
+        description: Require .github/CODEOWNERS file to exist
+        type: boolean
+        default: true
+
+permissions:
+  contents: read
+
+jobs:
+  lint-and-hygiene:
+    name: YAML, Markdown, Shell, Jinja2 & Waivers
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Check out yabe-ci helpers
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: ${{ inputs.yabe_ci_repo }}
+          ref: ${{ inputs.yabe_ci_ref }}
+          path: _yabe_ci
+          persist-credentials: false
+
+      - name: Set up Python
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.12"
+
+      - name: Install Python linters
+        run: |
+          python -m pip install --upgrade pip
+          pip install yamllint jinja2 j2lint pyyaml
+
+      - name: Run yamllint
+        run: |
+          CONFIG="_yabe_ci/configs/.yamllint.yml"
+          if [ -f ".yamllint.yml" ]; then
+            CONFIG=".yamllint.yml"
+          fi
+          yamllint -c "$CONFIG" .
+
+      - name: Run Jinja2 syntax & j2lint checks
+        run: python _yabe_ci/scripts/check_j2.py .
+
+      - name: Run shellcheck and shfmt (if shell scripts exist)
+        run: |
+          mapfile -t SH_FILES < <(git ls-files '*.sh' '*.bash')
+          if [ "${#SH_FILES[@]}" -eq 0 ]; then
+            echo "No shell scripts found; skipping shellcheck/shfmt."
+            exit 0
+          fi
+          echo "Checking ${#SH_FILES[@]} shell script(s)..."
+          shellcheck -S warning "${SH_FILES[@]}"
+          if command -v shfmt >/dev/null 2>&1; then
+            shfmt -d -i 2 -ci "${SH_FILES[@]}"
+          else
+            echo "Installing shfmt..."
+            curl -sSfL "https://github.com/mvdan/sh/releases/download/v3.11.0/shfmt_v3.11.0_linux_amd64" -o /tmp/shfmt
+            chmod +x /tmp/shfmt
+            /tmp/shfmt -d -i 2 -ci "${SH_FILES[@]}"
+          fi
+
+      - name: Validate CODEOWNERS presence
+        if: inputs.require_codeowners
+        run: |
+          if [ -s ".github/CODEOWNERS" ] || [ -s "CODEOWNERS" ]; then
+            echo "CODEOWNERS found."
+          else
+            echo "::error::Missing .github/CODEOWNERS file."
+            exit 1
+          fi
+
+      - name: Audit waiver registry & inline suppressions
+        run: python _yabe_ci/scripts/check_waivers.py .
+
+      - name: Run markdownlint
+        uses: DavidAnson/markdownlint-cli2-action@3ce8f712b5d8f31acd8e201be6d97e3d2bb23eb7 # v25.1.0
+        with:
+          config: _yabe_ci/configs/.markdownlint-cli2.jsonc
+          globs: |
+            **/*.md
+            !_yabe_ci/**
+            !node_modules/**
+
+  pr-title:
+    name: PR Title (Conventional Commits)
+    if: inputs.check_pr_title && github.event_name == 'pull_request'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      pull-requests: read
+    steps:
+      - name: Validate PR title follows Conventional Commits
+        uses: amannn/action-semantic-pull-request@66e72920af32222769c386d81f89656ebcb6d6d5 # v6.1.4
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        with:
+          types: |
+            feat
+            fix
+            docs
+            style
+            refactor
+            perf
+            test
+            build
+            ci
+            chore
+            revert
+            security
+          requireScope: false

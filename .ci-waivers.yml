@@ -1,0 +1,4 @@
+---
+# Auditable CI waiver registry for cs3club/yabe-ci.
+# See WAIVER_PROCESS.md for required fields and review rules.
+waivers: []

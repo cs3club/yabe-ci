@@ -1,0 +1,114 @@
+rules:
+  - id: yabe-ansible-shell-unquoted-secret-interpolation
+    languages: [yaml]
+    severity: ERROR
+    message: >-
+      Password/secret variable appears interpolated directly into an Ansible shell/command task.
+      Use the `| quote` filter or pass secrets via `stdin:` with `no_log: true` to prevent command injection.
+    pattern-regex: '(?s)(ansible\.builtin\.shell|ansible\.builtin\.command|\bshell:|\bcommand:).{0,240}\{\{[^}]*(pass|password|secret|token|key)[^|}]*\}\}'
+    paths:
+      include:
+        - "**/tasks/*.yml"
+        - "**/tasks/*.yaml"
+        - "**/handlers/*.yml"
+        - "site.yml"
+    metadata:
+      category: security
+      cwe: "CWE-78: OS Command Injection"
+      confidence: HIGH
+
+  - id: yabe-ansible-world-writable-mode
+    languages: [yaml]
+    severity: ERROR
+    message: >-
+      Avoid world-writable permissions (0777 / 0666) in Ansible file/copy/template tasks.
+      Use least-privilege modes such as '0640', '0644', '0750', or '0755'.
+    pattern-regex: "mode:\\s*['\"]?0?(777|666)['\"]?"
+    paths:
+      include:
+        - "**/tasks/*.yml"
+        - "**/tasks/*.yaml"
+    metadata:
+      category: security
+      cwe: "CWE-732: Incorrect Permission Assignment"
+      confidence: HIGH
+
+  - id: yabe-ansible-disable-ssh-host-key-checking
+    languages: [yaml, generic]
+    severity: ERROR
+    message: >-
+      SSH host key checking must remain enabled (host_key_checking = True).
+      Do not disable StrictHostKeyChecking.
+    pattern-regex: '(?i)(host_key_checking\s*=\s*false|StrictHostKeyChecking\s*=\s*no)'
+    metadata:
+      category: security
+      cwe: "CWE-295: Improper Certificate Validation"
+      confidence: HIGH
+
+  - id: yabe-ansible-nfs-no-root-squash
+    languages: [generic]
+    severity: ERROR
+    message: >-
+      NFS export enables `no_root_squash`, allowing remote root to escalate on the file server.
+      Keep `root_squash` enabled (default) unless explicitly waived in .ci-waivers.yml.
+    pattern-regex: '^\s*[^#\n]*\bno_root_squash\b'
+    paths:
+      include:
+        - "**/templates/*.j2"
+    metadata:
+      category: security
+      cwe: "CWE-250: Execution with Unnecessary Privileges"
+      confidence: HIGH
+
+  - id: yabe-ansible-curl-pipe-shell
+    languages: [yaml, bash]
+    severity: ERROR
+    message: >-
+      Avoid piping remote downloads directly to a shell (`curl|wget ... | sh|bash`).
+      Download to a temporary file, verify its checksum, and then execute.
+    pattern-regex: '(curl|wget)\s+[^\n|]+\|\s*(sudo\s+)?(sh|bash)\b'
+    metadata:
+      category: security
+      cwe: "CWE-494: Download of Code Without Integrity Check"
+      confidence: HIGH
+
+  - id: yabe-powershell-invoke-expression
+    languages: [generic]
+    severity: ERROR
+    message: >-
+      Avoid Invoke-Expression (IEX) in PowerShell scripts due to code injection risk.
+    pattern-regex: '(?i)\b(Invoke-Expression|iex)\b'
+    paths:
+      include:
+        - "**/*.ps1"
+        - "**/*.psm1"
+    metadata:
+      category: security
+      cwe: "CWE-94: Code Injection"
+      confidence: HIGH
+
+  - id: yabe-powershell-skip-cert-validation
+    languages: [generic]
+    severity: ERROR
+    message: >-
+      Do not disable TLS certificate validation in PowerShell scripts.
+    pattern-regex: '(?i)(ServerCertificateValidationCallback\s*=\s*\{\s*\$true\s*\}|-SkipCertificateCheck)'
+    paths:
+      include:
+        - "**/*.ps1"
+        - "**/*.psm1"
+    metadata:
+      category: security
+      cwe: "CWE-295: Improper Certificate Validation"
+      confidence: HIGH
+
+  - id: yabe-age-private-key-leak
+    languages: [generic]
+    severity: ERROR
+    message: >-
+      CRITICAL: Detected an age private key (AGE-SECRET-KEY-1...). Remove immediately and rotate key!
+    pattern-regex: 'AGE-SECRET-KEY-1[0-9A-Z]{58}'
+    metadata:
+      category: security
+      cwe: "CWE-798: Use of Hard-coded Credentials"
+      confidence: HIGH
