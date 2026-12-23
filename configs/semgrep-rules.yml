@@ -5,7 +5,9 @@ rules:
     message: >-
       Password/secret variable appears interpolated directly into an Ansible shell/command task.
       Use the `| quote` filter or pass secrets via `stdin:` with `no_log: true` to prevent command injection.
-    pattern-regex: '(?s)(ansible\.builtin\.shell|ansible\.builtin\.command|\bshell:|\bcommand:).{0,240}\{\{[^}]*(pass|password|secret|token|key)[^|}]*\}\}'
+    # Tempered dot stops at a `stdin:` line: passwords passed via args.stdin
+    # (with no_log) are the recommended pattern and must not match.
+    pattern-regex: '(?s)(ansible\.builtin\.shell|ansible\.builtin\.command|\bshell:|\bcommand:)(?:[^\n]|\n(?!\s*stdin:).){0,240}\{\{[^}]*(pass|password|secret|token|key)[^|}]*\}\}'
     paths:
       include:
         - "**/tasks/*.yml"
@@ -34,7 +36,7 @@ rules:
       confidence: HIGH
 
   - id: yabe-ansible-disable-ssh-host-key-checking
-    languages: [yaml, generic]
+    languages: [generic]
     severity: ERROR
     message: >-
       SSH host key checking must remain enabled (host_key_checking = True).
@@ -64,7 +66,7 @@ rules:
     languages: [yaml, bash]
     severity: ERROR
     message: >-
-      Avoid piping remote downloads directly to a shell (`curl|wget ... | sh|bash`).
+      Avoid piping remote downloads directly to a shell (curl or wget piped to sh/bash).
       Download to a temporary file, verify its checksum, and then execute.
     pattern-regex: '(curl|wget)\s+[^\n|]+\|\s*(sudo\s+)?(sh|bash)\b'
     metadata:

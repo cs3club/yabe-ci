@@ -12,7 +12,10 @@ tags = ["key", "age", "sops"]
 [[rules]]
 id = "ansible-vault-password-inline"
 description = "Potential hardcoded plaintext Ansible password value"
-regex = '''(?i)(ansible_password|ansible_become_password|safe_mode_password|ad_user_password|domain_join_password)\s*[:=]\s*['"]?(?!CHANGEME|\{\{|ENC\[)[^\s'"#]{8,}'''
+# NOTE: gitleaks uses RE2 syntax — no lookahead (?!) support. Templated values
+# ({{ ... }}), CHANGEME placeholders and ENC[...] SOPS values are excluded via
+# the allowlist regexes below instead.
+regex = '''(?i)(ansible_password|ansible_become_password|safe_mode_password|ad_user_password|domain_join_password)\s*[:=]\s*['"]?[^\s'"#]{8,}'''
 tags = ["password", "ansible"]
 
 [allowlist]
@@ -27,4 +30,5 @@ regexes = [
   '''ENC\[AES256_GCM,''',
   '''age1[0-9a-z]{58}''',
   '''CHANGEME''',
+  '''\{\{''',
 ]

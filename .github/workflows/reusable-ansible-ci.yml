@@ -107,11 +107,14 @@ jobs:
         env:
           PLAYBOOK: ${{ inputs.playbook }}
         run: |
-          if [ -f "$PLAYBOOK" ]; then
-            ANSIBLE_CONFIG=/dev/null ansible-playbook -i inventory/hosts.yml "$PLAYBOOK" --syntax-check \
-              || ansible-playbook "$PLAYBOOK" --syntax-check
-          else
+          if [ ! -f "$PLAYBOOK" ]; then
             echo "Playbook $PLAYBOOK not found; skipping syntax check."
+          elif [ -f "ansible.cfg" ]; then
+            ansible-playbook "$PLAYBOOK" --syntax-check
+          elif [ -f "inventory/hosts.yml" ]; then
+            ansible-playbook -i inventory/hosts.yml "$PLAYBOOK" --syntax-check
+          else
+            ansible-playbook "$PLAYBOOK" --syntax-check
           fi
 
       - name: Clean up temporary secrets stub

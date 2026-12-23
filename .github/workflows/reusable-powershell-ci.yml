@@ -45,8 +45,8 @@ jobs:
           if (-not (Get-Module -ListAvailable -Name PSScriptAnalyzer)) {
             Install-Module -Name PSScriptAnalyzer -Scope CurrentUser -Force
           }
-          if (-not (Get-Module -ListAvailable -Name Pester | Where-Object Version -ge '5.0.0')) {
-            Install-Module -Name Pester -MinimumVersion 5.0.0 -Scope CurrentUser -Force -SkipPublisherCheck
+          if (-not (Get-Module -ListAvailable -Name Pester | Where-Object { $_.Version -ge '5.0.0' -and $_.Version -lt '6.0.0' })) {
+            Install-Module -Name Pester -MinimumVersion 5.0.0 -MaximumVersion 5.99.99 -Scope CurrentUser -Force -SkipPublisherCheck
           }
 
       - name: Parse PowerShell syntax across repository
@@ -104,7 +104,7 @@ jobs:
             Write-Host "No Pester tests directory ($env:TESTS_PATH) found; skipping."
             exit 0
           }
-          Import-Module Pester -MinimumVersion 5.0.0
+          Import-Module Pester -MinimumVersion 5.0.0 -MaximumVersion 5.99.99
           $config = New-PesterConfiguration
           $config.Run.Path = $env:TESTS_PATH
           $config.Run.Exit = $true

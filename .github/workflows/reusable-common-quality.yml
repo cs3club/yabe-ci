@@ -71,12 +71,17 @@ jobs:
             exit 0
           fi
           echo "Checking ${#SH_FILES[@]} shell script(s)..."
+          if ! command -v shellcheck >/dev/null 2>&1; then
+            echo "Installing shellcheck..."
+            sudo apt-get update -qq && sudo apt-get install -y -qq shellcheck
+          fi
           shellcheck -S warning "${SH_FILES[@]}"
           if command -v shfmt >/dev/null 2>&1; then
             shfmt -d -i 2 -ci "${SH_FILES[@]}"
           else
-            echo "Installing shfmt..."
+            echo "Installing shfmt (checksum verified)..."
             curl -sSfL "https://github.com/mvdan/sh/releases/download/v3.11.0/shfmt_v3.11.0_linux_amd64" -o /tmp/shfmt
+            echo "1904ec6bac715c1d05cd7f6612eec8f67a625c3749cb327e5bfb4127d09035ff  /tmp/shfmt" | sha256sum -c -
             chmod +x /tmp/shfmt
             /tmp/shfmt -d -i 2 -ci "${SH_FILES[@]}"
           fi
@@ -97,7 +102,7 @@ jobs:
       - name: Run markdownlint
         uses: DavidAnson/markdownlint-cli2-action@3ce8f712b5d8f31acd8e201be6d97e3d2bb23eb7 # v25.1.0
         with:
-          config: _yabe_ci/configs/.markdownlint-cli2.jsonc
+          config: _yabe_ci/configs/markdownlint-cli2.jsonc
           globs: |
             **/*.md
             !_yabe_ci/**
