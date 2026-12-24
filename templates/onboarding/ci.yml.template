@@ -1,0 +1,66 @@
+name: CI
+
+on:
+  pull_request:
+    branches: [main]
+  push:
+    branches: [main]
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+permissions:
+  contents: read
+
+jobs:
+  common-quality:
+    uses: cs3club/yabe-ci/.github/workflows/reusable-common-quality.yml@<YABE_CI_SHA> # v1.0.0
+    with:
+      yabe_ci_ref: "<YABE_CI_SHA>"
+
+  # Enable if repository contains Ansible roles/playbooks:
+  # ansible:
+  #   uses: cs3club/yabe-ci/.github/workflows/reusable-ansible-ci.yml@<YABE_CI_SHA> # v1.0.0
+  #   with:
+  #     yabe_ci_ref: "<YABE_CI_SHA>"
+  #     playbook: site.yml
+  #     run_molecule: false
+
+  # Enable if repository contains PowerShell scripts:
+  # powershell:
+  #   uses: cs3club/yabe-ci/.github/workflows/reusable-powershell-ci.yml@<YABE_CI_SHA> # v1.0.0
+  #   with:
+  #     yabe_ci_ref: "<YABE_CI_SHA>"
+
+  security-sast:
+    uses: cs3club/yabe-ci/.github/workflows/reusable-security-sast.yml@<YABE_CI_SHA> # v1.0.0
+    permissions:
+      contents: read
+      actions: read
+      security-events: write
+    with:
+      yabe_ci_ref: "<YABE_CI_SHA>"
+      require_sops: false
+      run_checkov: true
+      run_trivy: true
+      run_semgrep: true
+      run_osv: true
+      run_codeql_actions: true
+      upload_sarif: true
+
+  pr-grader:
+    if: always() && github.event_name == 'pull_request'
+    needs: [common-quality, security-sast]
+    permissions:
+      contents: read
+      pull-requests: write
+    uses: cs3club/yabe-ci/.github/workflows/reusable-pr-grader.yml@<YABE_CI_SHA> # v1.0.0
+    with:
+      yabe_ci_ref: "<YABE_CI_SHA>"
+      common_status: ${{ needs.common-quality.result }}
+      pr_hygiene_status: ${{ needs.common-quality.result }}
+      sast_status: ${{ needs.security-sast.result }}
+      secrets_status: ${{ needs.security-sast.result }}
+      workflow_sec_status: ${{ needs.security-sast.result }}
+      waivers_status: ${{ needs.common-quality.result }}

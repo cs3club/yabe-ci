@@ -1,0 +1,112 @@
+name: Reusable PowerShell CI
+
+on:
+  workflow_call:
+    inputs:
+      yabe_ci_repo:
+        description: Repository hosting shared PSScriptAnalyzer settings
+        type: string
+        default: cs3club/yabe-ci
+      yabe_ci_ref:
+        description: Commit SHA or tag of yabe-ci
+        type: string
+        required: true
+      tests_path:
+        description: Path containing Pester *.Tests.ps1 files
+        type: string
+        default: tests
+
+permissions:
+  contents: read
+
+jobs:
+  powershell-quality-and-tests:
+    name: PSScriptAnalyzer & Pester
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Check out yabe-ci helpers
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: ${{ inputs.yabe_ci_repo }}
+          ref: ${{ inputs.yabe_ci_ref }}
+          path: _yabe_ci
+          persist-credentials: false
+
+      - name: Install PSScriptAnalyzer and Pester
+        shell: pwsh
+        run: |
+          Set-PSRepository -Name PSGallery -InstallationPolicy Trusted
+          if (-not (Get-Module -ListAvailable -Name PSScriptAnalyzer)) {
+            Install-Module -Name PSScriptAnalyzer -Scope CurrentUser -Force
+          }
+          if (-not (Get-Module -ListAvailable -Name Pester | Where-Object { $_.Version -ge '5.0.0' -and $_.Version -lt '6.0.0' })) {
+            Install-Module -Name Pester -MinimumVersion 5.0.0 -MaximumVersion 5.99.99 -Scope CurrentUser -Force -SkipPublisherCheck
+          }
+
+      - name: Parse PowerShell syntax across repository
+        shell: pwsh
+        run: |
+          $files = Get-ChildItem -Path . -Recurse -Include '*.ps1', '*.psm1', '*.psd1' |
+            Where-Object { $_.FullName -notmatch '_yabe_ci|[/\\]\.git[/\\]' }
+          if (-not $files) {
+            Write-Host 'No PowerShell files found.'
+            exit 0
+          }
+          $failed = $false
+          foreach ($file in $files) {
+            $tokens = $null
+            $errors = $null
+            [System.Management.Automation.Language.Parser]::ParseFile($file.FullName, [ref]$tokens, [ref]$errors) | Out-Null
+            if ($errors.Count -gt 0) {
+              Write-Error "Syntax error(s) in $($file.FullName):"
+              $errors | ForEach-Object { Write-Error "  Line $($_.Extent.StartLineNumber): $($_.Message)" }
+              $failed = $true
+            }
+          }
+          if ($failed) { exit 1 }
+          Write-Host "Parsed $($files.Count) PowerShell file(s) cleanly."
+
+      - name: Run PSScriptAnalyzer (strict rules)
+        shell: pwsh
+        run: |
+          $settings = '_yabe_ci/configs/PSScriptAnalyzerSettings.psd1'
+          if (Test-Path 'PSScriptAnalyzerSettings.psd1') {
+            $settings = 'PSScriptAnalyzerSettings.psd1'
+          }
+          $targets = Get-ChildItem -Path . -Recurse -Include '*.ps1', '*.psm1' |
+            Where-Object { $_.FullName -notmatch '_yabe_ci|[/\\]\.git[/\\]|[/\\]tests[/\\]' }
+          if (-not $targets) {
+            Write-Host 'No non-test PowerShell scripts found.'
+            exit 0
+          }
+          $findings = @()
+          foreach ($t in $targets) {
+            $findings += Invoke-ScriptAnalyzer -Path $t.FullName -Settings $settings
+          }
+          if ($findings.Count -gt 0) {
+            $findings | Format-Table -AutoSize ScriptName, Line, Severity, RuleName, Message | Out-String | Write-Host
+            exit 1
+          }
+          Write-Host "PSScriptAnalyzer passed with 0 findings across $($targets.Count) script(s)."
+
+      - name: Run Pester unit tests
+        shell: pwsh
+        env:
+          TESTS_PATH: ${{ inputs.tests_path }}
+        run: |
+          if (-not (Test-Path $env:TESTS_PATH)) {
+            Write-Host "No Pester tests directory ($env:TESTS_PATH) found; skipping."
+            exit 0
+          }
+          Import-Module Pester -MinimumVersion 5.0.0 -MaximumVersion 5.99.99
+          $config = New-PesterConfiguration
+          $config.Run.Path = $env:TESTS_PATH
+          $config.Run.Exit = $true
+          $config.Output.Verbosity = 'Detailed'
+          Invoke-Pester -Configuration $config

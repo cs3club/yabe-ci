@@ -1,0 +1,165 @@
+name: Reusable Ansible CI
+
+on:
+  workflow_call:
+    inputs:
+      yabe_ci_repo:
+        description: Repository hosting shared configs and helper scripts
+        type: string
+        default: cs3club/yabe-ci
+      yabe_ci_ref:
+        description: Commit SHA or tag of yabe-ci
+        type: string
+        required: true
+      playbook:
+        description: Entry-point playbook for syntax check
+        type: string
+        default: site.yml
+      secrets_example_path:
+        description: Optional example secrets file to copy during syntax-check only
+        type: string
+        default: ""
+      secrets_stub_dest:
+        description: Optional destination path for temporary syntax-check secrets file
+        type: string
+        default: ""
+      run_molecule:
+        description: Run Molecule dynamic testing (Docker driver)
+        type: boolean
+        default: false
+      molecule_scenarios:
+        description: Space-separated list of Molecule scenario names (empty = default)
+        type: string
+        default: ""
+      ansible_lint_profile:
+        description: ansible-lint profile (production, moderate, basic)
+        type: string
+        default: production
+
+permissions:
+  contents: read
+
+jobs:
+  ansible-lint-and-syntax:
+    name: Ansible Lint, Syntax & Requirements
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Check out yabe-ci helpers
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: ${{ inputs.yabe_ci_repo }}
+          ref: ${{ inputs.yabe_ci_ref }}
+          path: _yabe_ci
+          persist-credentials: false
+
+      - name: Set up Python
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.12"
+
+      - name: Install Ansible, ansible-lint and PyYAML
+        run: |
+          python -m pip install --upgrade pip
+          pip install ansible-core ansible-lint pyyaml
+
+      - name: Validate requirements.yml structure
+        run: python _yabe_ci/scripts/check_requirements.py .
+
+      - name: Install Ansible Galaxy collections
+        run: |
+          if [ -f "requirements.yml" ]; then
+            ansible-galaxy collection install -r requirements.yml --force
+          else
+            echo "No requirements.yml found; skipping collection install."
+          fi
+
+      - name: Run ansible-lint
+        env:
+          LINT_PROFILE: ${{ inputs.ansible_lint_profile }}
+        run: |
+          CONFIG="_yabe_ci/configs/.ansible-lint.yml"
+          if [ -f ".ansible-lint" ]; then
+            CONFIG=".ansible-lint"
+          elif [ -f ".ansible-lint.yml" ]; then
+            CONFIG=".ansible-lint.yml"
+          fi
+          ansible-lint -c "$CONFIG" --profile "$LINT_PROFILE"
+
+      - name: Prepare temporary secrets stub for syntax check
+        if: inputs.secrets_example_path != '' && inputs.secrets_stub_dest != ''
+        env:
+          SRC: ${{ inputs.secrets_example_path }}
+          DST: ${{ inputs.secrets_stub_dest }}
+        run: |
+          if [ -f "$SRC" ] && [ ! -f "$DST" ]; then
+            mkdir -p "$(dirname "$DST")"
+            cp "$SRC" "$DST"
+            echo "Created temporary non-secret stub $DST for syntax-check only."
+          fi
+
+      - name: Run ansible-playbook --syntax-check
+        env:
+          PLAYBOOK: ${{ inputs.playbook }}
+        run: |
+          if [ ! -f "$PLAYBOOK" ]; then
+            echo "Playbook $PLAYBOOK not found; skipping syntax check."
+          elif [ -f "ansible.cfg" ]; then
+            ansible-playbook "$PLAYBOOK" --syntax-check
+          elif [ -f "inventory/hosts.yml" ]; then
+            ansible-playbook -i inventory/hosts.yml "$PLAYBOOK" --syntax-check
+          else
+            ansible-playbook "$PLAYBOOK" --syntax-check
+          fi
+
+      - name: Clean up temporary secrets stub
+        if: always() && inputs.secrets_stub_dest != ''
+        env:
+          DST: ${{ inputs.secrets_stub_dest }}
+        run: rm -f "$DST"
+
+  molecule:
+    name: Molecule Dynamic Test
+    if: inputs.run_molecule
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Set up Python
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.12"
+
+      - name: Install Ansible, Molecule and Docker driver
+        run: |
+          python -m pip install --upgrade pip
+          pip install ansible-core molecule molecule-plugins[docker] docker pytest-testinfra
+
+      - name: Install Ansible Galaxy collections
+        run: |
+          if [ -f "requirements.yml" ]; then
+            ansible-galaxy collection install -r requirements.yml --force
+          fi
+
+      - name: Run Molecule scenarios
+        env:
+          SCENARIOS: ${{ inputs.molecule_scenarios }}
+        run: |
+          if [ -z "$SCENARIOS" ]; then
+            molecule test
+          else
+            for scenario in $SCENARIOS; do
+              echo "::group::Molecule scenario: $scenario"
+              molecule test -s "$scenario"
+              echo "::endgroup::"
+            done
+          fi

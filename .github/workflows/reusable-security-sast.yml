@@ -1,0 +1,315 @@
+name: Reusable Security, SAST & Supply Chain
+
+on:
+  workflow_call:
+    inputs:
+      yabe_ci_repo:
+        description: Repository hosting shared security configs and helper scripts
+        type: string
+        default: cs3club/yabe-ci
+      yabe_ci_ref:
+        description: Commit SHA or tag of yabe-ci
+        type: string
+        required: true
+      require_sops:
+        description: Require .sops.yaml and validate all *.sops.yml files are encrypted
+        type: boolean
+        default: false
+      run_checkov:
+        description: Run Checkov IaC misconfiguration scan
+        type: boolean
+        default: true
+      run_trivy:
+        description: Run Trivy config and filesystem vulnerability scans
+        type: boolean
+        default: true
+      run_semgrep:
+        description: Run Semgrep OSS ruleset scan
+        type: boolean
+        default: true
+      run_osv:
+        description: Run OSV-Scanner dependency scan (when lockfiles/requirements exist)
+        type: boolean
+        default: true
+      run_codeql_actions:
+        description: Run CodeQL analysis for GitHub Actions workflows
+        type: boolean
+        default: true
+      run_scorecard:
+        description: Run OpenSSF Scorecard (public repos on push/schedule only)
+        type: boolean
+        default: false
+      upload_sarif:
+        description: Upload SARIF results to GitHub Security tab (free on public repos)
+        type: boolean
+        default: true
+
+permissions:
+  contents: read
+
+jobs:
+  iac-sast:
+    name: IaC & SAST (Checkov, Trivy, Semgrep, OSV)
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: read
+      security-events: write
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Check out yabe-ci helpers
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: ${{ inputs.yabe_ci_repo }}
+          ref: ${{ inputs.yabe_ci_ref }}
+          path: _yabe_ci
+          persist-credentials: false
+
+      - name: Set up Python
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.12"
+
+      - name: Run Checkov IaC scan
+        if: inputs.run_checkov
+        uses: bridgecrewio/checkov-action@172e92467db810283fc976574dcdd08a704bc432 # v12.3151.0
+        with:
+          directory: .
+          framework: ansible,github_actions
+          skip_path: _yabe_ci
+          output_format: cli,sarif
+          output_file_path: console,checkov.sarif
+          soft_fail: false
+
+      - name: Upload Checkov SARIF
+        if: always() && inputs.run_checkov && inputs.upload_sarif && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)
+        uses: github/codeql-action/upload-sarif@536ab0cf61cdc964bbc218ac93b5274e7c297b2c # v4.39.7
+        with:
+          sarif_file: checkov.sarif
+          category: checkov
+
+      - name: Run Trivy config scan
+        if: inputs.run_trivy
+        uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
+        with:
+          scan-type: config
+          scan-ref: .
+          skip-dirs: _yabe_ci
+          severity: HIGH,CRITICAL
+          exit-code: "1"
+          format: sarif
+          output: trivy-config.sarif
+
+      - name: Upload Trivy config SARIF
+        if: always() && inputs.run_trivy && inputs.upload_sarif && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)
+        uses: github/codeql-action/upload-sarif@536ab0cf61cdc964bbc218ac93b5274e7c297b2c # v4.39.7
+        with:
+          sarif_file: trivy-config.sarif
+          category: trivy-config
+
+      - name: Run Trivy filesystem vulnerability scan
+        if: inputs.run_trivy
+        uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
+        with:
+          scan-type: fs
+          scan-ref: .
+          skip-dirs: _yabe_ci
+          severity: HIGH,CRITICAL
+          ignore-unfixed: true
+          exit-code: "1"
+          format: table
+
+      - name: Run Semgrep OSS rules
+        if: inputs.run_semgrep
+        run: |
+          pip install semgrep
+          semgrep scan \
+            --config _yabe_ci/configs/semgrep-rules.yml \
+            --exclude _yabe_ci \
+            --error \
+            --sarif \
+            --output semgrep.sarif \
+            .
+
+      - name: Upload Semgrep SARIF
+        if: always() && inputs.run_semgrep && inputs.upload_sarif && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)
+        uses: github/codeql-action/upload-sarif@536ab0cf61cdc964bbc218ac93b5274e7c297b2c # v4.39.7
+        with:
+          sarif_file: semgrep.sarif
+          category: semgrep
+
+      - name: Check for OSV-scannable lockfiles
+        id: osv_check
+        if: inputs.run_osv
+        run: |
+          FOUND=$(find . -maxdepth 4 -not -path './_yabe_ci/*' \( \
+            -name 'requirements.txt' -o -name 'uv.lock' -o -name 'poetry.lock' -o \
+            -name 'Pipfile.lock' -o -name 'package-lock.json' -o -name 'go.sum' -o \
+            -name 'Cargo.lock' \) | head -n 1)
+          if [ -n "$FOUND" ]; then
+            echo "found=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "found=false" >> "$GITHUB_OUTPUT"
+            echo "No supported dependency lockfiles found; skipping OSV-Scanner."
+          fi
+
+      - name: Run OSV-Scanner
+        if: inputs.run_osv && steps.osv_check.outputs.found == 'true'
+        uses: google/osv-scanner-action/osv-scanner-action@b063649de1d90608953d3544d68935524358a428 # v2.8.1
+        with:
+          scan-args: |-
+            --recursive
+            ./
+
+  secrets-and-sops:
+    name: Secrets (Gitleaks) & SOPS Hygiene
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Check out repository (full history on push/schedule)
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Check out yabe-ci helpers
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: ${{ inputs.yabe_ci_repo }}
+          ref: ${{ inputs.yabe_ci_ref }}
+          path: _yabe_ci
+          persist-credentials: false
+
+      - name: Set up Python
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.12"
+
+      - name: Install MIT-licensed Gitleaks binary (checksum verified)
+        run: |
+          VER="8.30.1"
+          BASE="https://github.com/gitleaks/gitleaks/releases/download/v${VER}"
+          curl -sSfL "${BASE}/gitleaks_${VER}_linux_x64.tar.gz" -o /tmp/gitleaks.tar.gz
+          curl -sSfL "${BASE}/gitleaks_${VER}_checksums.txt" -o /tmp/checksums.txt
+          cd /tmp
+          grep "gitleaks_${VER}_linux_x64.tar.gz" checksums.txt | sed "s/gitleaks_${VER}_linux_x64.tar.gz/gitleaks.tar.gz/" | sha256sum -c -
+          tar -xzf /tmp/gitleaks.tar.gz -C /tmp gitleaks
+          sudo install -m 0755 /tmp/gitleaks /usr/local/bin/gitleaks
+          rm -f /tmp/gitleaks /tmp/gitleaks.tar.gz /tmp/checksums.txt
+
+      - name: Run Gitleaks (PR diff on PRs, full history otherwise)
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        run: |
+          CONFIG="_yabe_ci/configs/.gitleaks.toml"
+          if [ -f ".gitleaks.toml" ]; then
+            CONFIG=".gitleaks.toml"
+          fi
+          if [ "$EVENT_NAME" = "pull_request" ] && [ -n "$BASE_SHA" ] && [ -n "$HEAD_SHA" ]; then
+            gitleaks detect --source . --config "$CONFIG" --redact --log-opts "${BASE_SHA}..${HEAD_SHA}" \
+              || gitleaks detect --source . --config "$CONFIG" --redact
+          else
+            gitleaks detect --source . --config "$CONFIG" --redact
+          fi
+
+      - name: Run secret-file and SOPS+age encryption hygiene check
+        env:
+          REQUIRE_SOPS: ${{ inputs.require_sops }}
+        run: |
+          if [ "$REQUIRE_SOPS" = "true" ]; then
+            python _yabe_ci/scripts/check_secrets_hygiene.py . --require-sops
+          else
+            python _yabe_ci/scripts/check_secrets_hygiene.py .
+          fi
+
+  workflow-security:
+    name: Workflow Security (actionlint, zizmor)
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      security-events: write
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Run actionlint
+        uses: raven-actions/actionlint@b2c081142d48083ced1b35912160cab58b91b816 # v2.3.0
+        with:
+          fail-on-error: true
+          shellcheck: true
+          pyflakes: true
+
+      - name: Run zizmor workflow audit
+        uses: zizmorcore/zizmor-action@1b4550e929643b8b26a62303c6bd64814271a4f1 # v0.9.2
+        with:
+          inputs: .github/workflows
+          collect: workflows
+          online-audits: "false"
+          persona: regular
+          min-severity: medium
+          advanced-security: ${{ inputs.upload_sarif }}
+
+  codeql-actions:
+    name: CodeQL (GitHub Actions)
+    # Fork PRs get read-only tokens and cannot upload SARIF; skip there (job
+    # runs on push/schedule and same-repo PRs).
+    if: inputs.run_codeql_actions && inputs.upload_sarif && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      actions: read
+      security-events: write
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Initialize CodeQL (actions)
+        uses: github/codeql-action/init@536ab0cf61cdc964bbc218ac93b5274e7c297b2c # v4.39.7
+        with:
+          languages: actions
+
+      - name: Perform CodeQL Analysis
+        uses: github/codeql-action/analyze@536ab0cf61cdc964bbc218ac93b5274e7c297b2c # v4.39.7
+        with:
+          category: "/language:actions"
+
+  openssf-scorecard:
+    name: OpenSSF Scorecard
+    if: inputs.run_scorecard && github.event_name != 'pull_request'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      security-events: write
+      id-token: write
+      contents: read
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Run OpenSSF Scorecard
+        uses: ossf/scorecard-action@23f22cd43608bae7a1f1fa2603d7314dee9538a5 # v2.6.0
+        with:
+          results_file: results.sarif
+          results_format: sarif
+          publish_results: true
+
+      - name: Upload Scorecard SARIF
+        if: inputs.upload_sarif
+        uses: github/codeql-action/upload-sarif@536ab0cf61cdc964bbc218ac93b5274e7c297b2c # v4.39.7
+        with:
+          sarif_file: results.sarif
+          category: openssf-scorecard

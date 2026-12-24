@@ -1,0 +1,13 @@
+{
+  // NOTE: this file must NOT be named ".markdownlint-cli2.jsonc" (leading dot).
+  // markdownlint-cli2 silently ignores a --config file with the auto-discovery
+  // basename when linting files outside that directory (verified on 0.24.2/0.25.0:
+  // rule overrides such as MD013:false are dropped and defaults apply).
+  "default": true,
+  "MD013": false,
+  "MD024": { "siblings_only": true },
+  "MD025": { "front_matter_title": "" },
+  "MD033": { "allowed_elements": ["br", "details", "summary"] },
+  "MD041": false,
+  "MD046": { "style": "fenced" }
+}

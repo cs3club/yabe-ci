@@ -1,0 +1,5 @@
+---
+# Auditable CI waiver registry.
+# Every entry requires id, scope, justification (>= 15 chars), owner (@handle), and expires (YYYY-MM-DD).
+# Changes require CODEOWNERS (@server2090 / @csquinn) approval.
+waivers: []

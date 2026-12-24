@@ -1,0 +1,113 @@
+name: Reusable PR Grading Scorecard
+
+on:
+  workflow_call:
+    inputs:
+      yabe_ci_repo:
+        description: Repository hosting grading comment renderer
+        type: string
+        default: cs3club/yabe-ci
+      yabe_ci_ref:
+        description: Commit SHA or tag of yabe-ci
+        type: string
+        required: true
+      common_status:
+        type: string
+        default: skipped
+      pr_hygiene_status:
+        type: string
+        default: skipped
+      ansible_status:
+        type: string
+        default: skipped
+      molecule_status:
+        type: string
+        default: skipped
+      powershell_status:
+        type: string
+        default: skipped
+      sast_status:
+        type: string
+        default: skipped
+      secrets_status:
+        type: string
+        default: skipped
+      workflow_sec_status:
+        type: string
+        default: skipped
+      waivers_status:
+        type: string
+        default: skipped
+
+permissions:
+  contents: read
+
+jobs:
+  post-scorecard:
+    name: Update PR Grading Scorecard
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      pull-requests: write
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Check out yabe-ci helpers
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: ${{ inputs.yabe_ci_repo }}
+          ref: ${{ inputs.yabe_ci_ref }}
+          path: _yabe_ci
+          persist-credentials: false
+
+      - name: Set up Python
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.12"
+
+      - name: Count active waivers & render scorecard
+        env:
+          COMMON_STATUS: ${{ inputs.common_status }}
+          PR_HYGIENE_STATUS: ${{ inputs.pr_hygiene_status }}
+          ANSIBLE_STATUS: ${{ inputs.ansible_status }}
+          MOLECULE_STATUS: ${{ inputs.molecule_status }}
+          POWERSHELL_STATUS: ${{ inputs.powershell_status }}
+          SAST_STATUS: ${{ inputs.sast_status }}
+          SECRETS_STATUS: ${{ inputs.secrets_status }}
+          WORKFLOW_SEC_STATUS: ${{ inputs.workflow_sec_status }}
+          WAIVERS_STATUS: ${{ inputs.waivers_status }}
+        run: |
+          pip install pyyaml
+          WAIVER_COUNT=$(python -c "
+          import pathlib, yaml
+          p = pathlib.Path('.ci-waivers.yml')
+          if not p.exists():
+              print(0)
+          else:
+              d = yaml.safe_load(p.read_text()) or {}
+              print(len(d.get('waivers') or []))
+          ")
+          python _yabe_ci/scripts/render_grader_comment.py \
+            --output /tmp/scorecard.md \
+            --common-status "$COMMON_STATUS" \
+            --pr-hygiene-status "$PR_HYGIENE_STATUS" \
+            --ansible-status "$ANSIBLE_STATUS" \
+            --molecule-status "$MOLECULE_STATUS" \
+            --powershell-status "$POWERSHELL_STATUS" \
+            --sast-status "$SAST_STATUS" \
+            --secrets-status "$SECRETS_STATUS" \
+            --workflow-sec-status "$WORKFLOW_SEC_STATUS" \
+            --waivers-status "$WAIVERS_STATUS" \
+            --waiver-count "$WAIVER_COUNT"
+          cat /tmp/scorecard.md >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Post or update sticky PR comment (same-repo PRs)
+        if: github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository
+        uses: marocchino/sticky-pull-request-comment@c3e6139e1aa911ef0265c0fbefdcf036f68acdfe # v4.0.2
+        with:
+          header: yabe-ci-grader
+          path: /tmp/scorecard.md
